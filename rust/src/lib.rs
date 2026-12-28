@@ -2,6 +2,7 @@ pub mod config;
 pub mod downloads;
 pub mod engine;
 pub mod ipc;
+pub mod migration;
 pub mod monitor;
 pub mod platform;
 pub mod subscription;

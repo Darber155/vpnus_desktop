@@ -56,7 +56,13 @@ fn handle(local: Option<Shared>, req: &Value, test: bool) -> Result<Value> {
         "pick" => Ok(platform::pick()),
         "autostart" => Ok(json!(platform::autostart(req["enabled"].as_bool())?)),
         "legacy" => {
-            let s = ipc::legacy()?;
+            let s = if let Some(dir) = platform::portable_dir() {
+                vpnus::migration::settings(&dir)?
+            } else if local.is_none() {
+                return run(&json!({"cmd":"legacy"}));
+            } else {
+                ipc::legacy()?
+            };
             run(&json!({"cmd":"refresh","settings":s}))
         }
         "export" => {
@@ -100,6 +106,11 @@ fn handle(local: Option<Shared>, req: &Value, test: bool) -> Result<Value> {
     }
 }
 fn main() {
+    if std::env::args().any(|a| a == "--check-service") {
+        let ok = ipc::request(&json!({"cmd":"state"}))
+            .is_ok_and(|r| r["status"]["service"] == true && r["profile"]["settings"].is_object());
+        std::process::exit(if ok { 0 } else { 1 });
+    }
     let test = std::env::args().any(|a| a == "--self-test");
     if let Err(e) = launch(test) {
         if test {
@@ -144,14 +155,17 @@ fn launch(test: bool) -> Result<()> {
         platform::user_root()
     };
     std::fs::create_dir_all(&root)?;
-    let local = if !test && !proxy_only && ipc::installed() {
+    let portable = platform::portable_dir().filter(|_| !test);
+    let local = if !test && !proxy_only && portable.is_none() && ipc::installed() {
         None
     } else {
-        let e = engine::shared(
-            root.join(if proxy_only { "proxy" } else { "standalone" }),
-            false,
-            proxy_only,
-        )?;
+        let profile = root.join(if proxy_only { "proxy" } else { "standalone" });
+        if let Some(dir) = portable
+            && !proxy_only
+        {
+            let _ = vpnus::migration::import(&dir, &profile);
+        }
+        let e = engine::shared(profile, false, proxy_only)?;
         let weak = std::sync::Arc::downgrade(&e);
         thread::spawn(move || {
             while let Some(e) = weak.upgrade() {

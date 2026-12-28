@@ -1,0 +1,66 @@
+name: Windows Rust upgrade
+on:
+  push:
+    branches: ['release/rust-2.0']
+    paths: ['rust/**', '.github/workflows/rust-windows.yml']
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  verify:
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - os: windows-latest
+            arch: x64
+            host: x86_64-pc-windows-msvc
+          - os: windows-11-arm
+            arch: arm64
+            host: aarch64-pc-windows-msvc
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 25
+    defaults:
+      run:
+        shell: pwsh
+        working-directory: rust
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - name: Configure native toolchain
+        run: |
+          $ErrorActionPreference = 'Stop'
+          if (!(Get-Command rustup -ErrorAction SilentlyContinue)) {
+            Invoke-WebRequest 'https://static.rust-lang.org/rustup/dist/${{ matrix.host }}/rustup-init.exe' -OutFile "$env:RUNNER_TEMP\rustup-init.exe"
+            & "$env:RUNNER_TEMP\rustup-init.exe" -y --profile minimal --default-toolchain none
+            if ($LASTEXITCODE) {throw 'rustup failed'}
+            $env:PATH="$env:USERPROFILE\.cargo\bin;$env:PATH"
+            "$env:USERPROFILE\.cargo\bin" >> $env:GITHUB_PATH
+          }
+          rustup toolchain install stable-${{ matrix.host }} --profile minimal
+          if ($LASTEXITCODE) {throw 'Rust installation failed'}
+          "RUSTUP_TOOLCHAIN=stable-${{ matrix.host }}" >> $env:GITHUB_ENV
+          $rc=Get-ChildItem "${env:ProgramFiles(x86)}\Windows Kits\10\bin\10.*\${{ matrix.arch }}\rc.exe" | Sort-Object FullName | Select-Object -Last 1
+          if(!$rc){throw 'Windows SDK missing'}
+          $rc.Directory.FullName >> $env:GITHUB_PATH
+          $sdk=Join-Path $env:RUNNER_TEMP 'inno.zip'
+          Invoke-WebRequest 'https://api.nuget.org/v3-flatcontainer/tools.innosetup/6.7.3/tools.innosetup.6.7.3.nupkg' -OutFile $sdk
+          if((Get-FileHash $sdk).Hash -ne 'F780898E402FF80612CC8D9FCB8C6E02932BD1CB4C900FFDAA31F9341CFB49F4'){throw 'ISCC package mismatch'}
+          Expand-Archive -LiteralPath $sdk -DestinationPath "$env:RUNNER_TEMP\Inno"
+      - name: Build, test and package
+        run: |
+          $env:VPNUS_TEST_SID = [Security.Principal.WindowsIdentity]::GetCurrent().User.Value
+          .\package.ps1 -Compiler "$env:RUNNER_TEMP\Inno\tools\ISCC.exe" -Arch ${{ matrix.arch }}
+          cargo test --release --locked
+          if($LASTEXITCODE){throw 'Regression failures'}
+          cargo test --release --locked --lib -- --include-ignored
+      - name: Test silent 1.1.4 upgrade, repair and uninstall
+        run: .\tests\upgrade.ps1 -Arch ${{ matrix.arch }}
+      - uses: actions/upload-artifact@v4
+        with:
+          name: VpnUs-${{ matrix.arch }}
+          if-no-files-found: error
+          path: |
+            rust/dist/VpnUs-Setup-*.exe
+            rust/dist/VpnUs-Rust-*.zip

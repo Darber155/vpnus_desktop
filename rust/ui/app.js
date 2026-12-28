@@ -317,9 +317,9 @@ function updateHome() {
     (st.proxyOnly
       ? 'Только локальный прокси. Настройте в приложениях адрес 127.0.0.1:' +
         profile.settings.localProxyPort +
-        '. Для системного VPN запустите Install.cmd.'
+        '. Для системного VPN установите VpnUs.'
       : !st.canTun
-        ? 'Для системного VPN закройте клиент через трей и запустите Install.cmd. Для локального прокси используйте Proxy.cmd.'
+        ? 'Для системного VPN закройте клиент через трей и запустите VpnUs-Setup. Для локального прокси используйте Proxy.cmd.'
         : on && st.missing?.length
           ? 'Недоступны правила: ' + st.missing.join(', ')
           : '')
@@ -680,7 +680,7 @@ function settings() {
         ),
       )
   if (section === 'about')
-    content = `<div class="card block stack"><h2>VpnUs 2.0.0 · Beta 1</h2><p class="muted">Клиент для Windows на Rust и WebView2. Ядро sing-box устанавливается отдельно.</p><p class="small">Ctrl + 1…5 — разделы · Ctrl + Shift + C — подключение · Ctrl + Shift + R — обновление подписки</p><div class="actions">${btn('updates', 'Проверить обновления', 'sync')}${btn('releases', 'Релизы', 'link')}${btn('folder', 'Папка клиента')}</div></div>`
+    content = `<div class="card block stack"><h2>VpnUs 2.0.0</h2><p class="muted">Клиент для Windows на Rust и WebView2. Ядро sing-box устанавливается отдельно.</p><p class="small">Ctrl + 1…5 — разделы · Ctrl + Shift + C — подключение · Ctrl + Shift + R — обновление подписки</p><div class="actions">${btn('updates', 'Проверить обновления', 'sync')}${btn('releases', 'Релизы', 'link')}${btn('folder', 'Папка клиента')}</div></div>`
   return title('Настройки') + `<div>${seg(sections, section, 'section')}</div>` + content + saveBar()
 }
 function journal() {
@@ -902,7 +902,7 @@ window.toggleVpn = toggleVpn
 function help() {
   modal(
     'Подключение в Windows',
-    `<p class="note">Для TUN запустите Install.cmd из комплекта. Установщик добавит отдельную службу VpnUsRust. После установки откройте VpnUs Rust из меню «Пуск».</p>
+    `<p class="note">Для TUN запустите установщик VpnUs-Setup для Windows. После установки откройте VpnUs из меню «Пуск».</p>
  <p class="note">Существующий VPN оставьте отключённым на время соединения. Чтобы перенести настройки и обновить подписку, используйте «Импорт из 1.x».</p><p class="note">Для работы без прав администратора запустите Proxy.cmd. В этом режиме приложения подключаются вручную к прокси 127.0.0.1:${profile.settings.localProxyPort}.</p>`,
     btn('close', 'Понятно', '', 'primary'),
   )
@@ -918,7 +918,7 @@ const actions = {
   legacy: () =>
     ask(
       'Импорт из VpnUs 1.x',
-      'Загрузить подписку из работающей службы VpnUs 1.x и заменить настройки Rust? Старый профиль останется без изменений.',
+      'Перенести настройки VpnUs 1.x и заново загрузить подписку? Старый профиль останется без изменений.',
       'Импортировать',
       () => change('legacy', {}, 'Настройки импортированы', 'Импорт…', 'servers'),
     ),
@@ -972,7 +972,7 @@ const actions = {
       const u = await rpc('updates')
       toast(
         !u.available
-          ? 'Релизы Rust пока не опубликованы'
+          ? 'Новых стабильных версий нет'
           : u.available === u.current
             ? 'Установлена последняя версия'
             : 'На GitHub опубликован VpnUs Rust ' + u.available,
@@ -1160,6 +1160,11 @@ async function init() {
       return
     }
     setInterval(poll, 1200)
+    if (!profile.nodes.length && !profile.updated && profile.settings.subscriptionUrl) {
+      await change('refresh', {}, 'Подписка перенесена', 'Перенос подписки из VpnUs 1.x…')
+      if (profile.nodes.length && !st.core)
+        await change('core', {}, 'Ядро готово', 'Установка sing-box…')
+    }
   } catch (e) {
     if (window.__smoke) {
       native('smoke', { ok: false })

@@ -13,6 +13,10 @@ fn main() {
     let args = std::env::args().skip(1).collect::<Vec<_>>();
     if !args.is_empty() {
         if let Err(e) = setup::install(&args) {
+            if args[0] == "--upgrade" {
+                eprintln!("{e:#}");
+                std::process::exit(1)
+            }
             use vpnus::platform::wide;
             use windows_sys::Win32::UI::WindowsAndMessaging::*;
             unsafe {

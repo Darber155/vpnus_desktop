@@ -1,13 +1,13 @@
-name: release
+name: Legacy .NET release
 
-# Сборка дистрибутивов и публикация GitHub Release по тегу v*.
+# Сборка дистрибутивов и публикация GitHub Release для старого клиента по тегу v1.*.
 #   git tag v1.0.1
 #   git push origin v1.0.1
 
 on:
   push:
     tags:
-      - 'v*'
+      - 'v1.*'
   workflow_dispatch:
     inputs:
       version:

@@ -1,12 +1,15 @@
+param([string]$Compiler, [ValidateSet('x64','arm64')][string]$Arch = 'x64')
 $ErrorActionPreference = 'Stop'
 Push-Location -LiteralPath $PSScriptRoot
 try {
+    $target = if($Arch -eq 'arm64') {'aarch64-pc-windows-msvc'} else {'x86_64-pc-windows-msvc'}
+    if((rustc -vV) -notcontains "host: $target"){throw "Build on a native $Arch Rust host"}
     cargo build --locked --release
     if ($LASTEXITCODE -ne 0) { throw 'Cargo build failed' }
-    $metadata = cargo metadata --format-version 1 --locked --offline --filter-platform x86_64-pc-windows-msvc | ConvertFrom-Json
+    $metadata = cargo metadata --format-version 1 --locked --offline --filter-platform $target | ConvertFrom-Json
     if ($LASTEXITCODE -ne 0) { throw 'Cargo metadata failed' }
     $version = ($metadata.packages | Where-Object name -eq 'vpnus').version
-    $name = "VpnUs-Rust-$version-win-x64"
+    $name = "VpnUs-Rust-$version-win-$Arch"
     $folder = Join-Path $PSScriptRoot "dist\$name"
     New-Item -ItemType Directory -Force -Path $folder | Out-Null
     $files = @()
@@ -28,7 +31,15 @@ try {
         }
     }
     [IO.File]::WriteAllLines($notices,[string[]]$entries,[Text.UTF8Encoding]::new($false))
-    $packageFiles = @($files | ForEach-Object {Join-Path $folder (Split-Path -Leaf $_)}) + @($notices)
+    if ($Compiler) {
+        & $Compiler '/Qp' "/DAppVersion=$version" "/DArch=$Arch" "/DSourceDir=$folder" "$PSScriptRoot\setup.iss"
+        if ($LASTEXITCODE) {throw 'ISCC failed'}
+        Get-FileHash "$PSScriptRoot\dist\VpnUs-Setup-$version-$Arch.exe"
+    }
+    Copy-Item -LiteralPath "$folder\VpnUsRust.exe" -Destination "$folder\VpnUs.exe" -Force
+    New-Item -ItemType File -Force -Path "$folder\portable.flag" | Out-Null
+    [IO.File]::WriteAllText("$folder\Proxy.cmd",'@echo off'+[Environment]::NewLine+'start "" "%~dp0VpnUs.exe" --proxy'+[Environment]::NewLine,[Text.Encoding]::ASCII)
+    $packageFiles = @("$folder\VpnUs.exe","$folder\portable.flag","$folder\Proxy.cmd","$folder\README.md",$notices)
     $archive = Join-Path $PSScriptRoot "dist\$name.zip"
     Compress-Archive -LiteralPath $packageFiles -DestinationPath $archive -Force
     Get-FileHash -LiteralPath $archive -Algorithm SHA256

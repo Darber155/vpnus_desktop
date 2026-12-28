@@ -227,7 +227,7 @@ pub fn check_app() -> Result<Value> {
     };
     let version = env!("CARGO_PKG_VERSION");
     for r in releases.as_array().context("Нет информации о релизах")? {
-        if r["draft"] == true {
+        if r["draft"] == true || r["prerelease"] == true {
             continue;
         }
         for name in r["assets"]
@@ -241,7 +241,14 @@ pub fn check_app() -> Result<Value> {
                 .and_then(|s| s.strip_suffix(arch))
                 .and_then(|s| s.strip_suffix('-'))
             {
-                return Ok(serde_json::json!({"available":release,"current":version}));
+                if r["tag_name"] == format!("v{release}")
+                    && release.split('.').count() == 3
+                    && release
+                        .split('.')
+                        .all(|segment| segment.parse::<u32>().is_ok())
+                {
+                    return Ok(serde_json::json!({"available":release,"current":version}));
+                }
             }
         }
     }

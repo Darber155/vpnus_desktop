@@ -125,7 +125,8 @@ impl Engine {
             .unwrap()
             .with_file_name("core")
             .join("sing-box.exe");
-        if path.exists() || self.service || platform::admin() {
+        if path.exists() || self.service || platform::admin() || platform::portable_dir().is_some()
+        {
             return path;
         }
         let old = std::env::var_os("ProgramData")
@@ -436,6 +437,16 @@ impl Engine {
                 db.settings = serde_json::from_value(req["settings"].clone())
                     .context("Неверные значения настроек")?;
                 self.apply(db)?;
+            }
+            "legacy" if self.service => {
+                let dir = PathBuf::from(std::env::var_os("ProgramData").context("ProgramData")?)
+                    .join("VpnUs");
+                let s = crate::migration::settings(&dir)?;
+                ensure!(
+                    !s.subscription_url.is_empty(),
+                    "В старом профиле нет подписки"
+                );
+                self.refresh(s, None)?;
             }
             "refresh" => {
                 let mut settings = if req["settings"].is_object() {

@@ -246,14 +246,32 @@ pub fn pick() -> Value {
         .to_string_lossy();
     json!({"name":name,"path":path})
 }
+pub fn portable_dir() -> Option<PathBuf> {
+    let exe = std::env::current_exe().ok()?;
+    let dir = exe.parent()?;
+    dir.join("portable.flag")
+        .is_file()
+        .then(|| dir.join("data"))
+}
 pub fn user_root() -> PathBuf {
+    if let Some(dir) = portable_dir() {
+        return dir.join("rust-ui");
+    }
     PathBuf::from(std::env::var_os("LOCALAPPDATA").expect("LOCALAPPDATA")).join("VpnUsRust")
 }
 pub fn autostart(enabled: Option<bool>) -> Result<bool> {
     let key = RegKey::predef(HKEY_CURRENT_USER)
         .create_subkey(r"Software\Microsoft\Windows\CurrentVersion\Run")?
         .0;
-    let name = "VpnUsRust";
+    let name = if portable_dir().is_none()
+        && std::env::current_exe()?
+            .file_name()
+            .is_some_and(|s| s.eq_ignore_ascii_case("VpnUs.exe"))
+    {
+        "VpnUs"
+    } else {
+        "VpnUsRust"
+    };
     let proxy = if std::env::args().any(|a| a == "--proxy") {
         " --proxy"
     } else {
