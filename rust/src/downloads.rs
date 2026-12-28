@@ -212,45 +212,108 @@ fn download_size_and_cancel() {
     p.cancelled.store(true, Relaxed);
     assert!(read_archive(&b"abc"[..], 3, &p).is_err());
 }
-/// A 1.x installer would overwrite the user's legacy service. Only report
-/// release assets explicitly packaged for this Rust client.
+const CURRENT: &str = env!("CARGO_PKG_VERSION");
+fn numbers(s: &str) -> Option<[u32; 3]> {
+    if !s.bytes().all(|c| c.is_ascii_digit() || c == b'.') {
+        return None;
+    }
+    s.split('.')
+        .map(|s| s.parse::<u32>().ok())
+        .collect::<Option<Vec<_>>>()?
+        .try_into()
+        .ok()
+}
+fn release_asset(r: &Value, arch: &str) -> Result<Option<Value>> {
+    ensure!(
+        r["draft"] == false && r["prerelease"] == false,
+        "Ожидался стабильный релиз"
+    );
+    let tag = r["tag_name"].as_str().context("Нет версии")?;
+    let version = tag.strip_prefix('v').context("Неподдерживаемый тег")?;
+    if numbers(version).context("Неизвестный формат версии")?
+        <= numbers(CURRENT).context("Версия клиента")?
+    {
+        return Ok(None);
+    }
+    let file = format!("VpnUs-Setup-{version}-{arch}.exe");
+    let asset = r["assets"]
+        .as_array()
+        .and_then(|a| a.iter().find(|f| f["name"] == file))
+        .context("Нет установщика для этой архитектуры")?;
+    let hash = asset["digest"]
+        .as_str()
+        .and_then(|v| v.strip_prefix("sha256:"))
+        .filter(|v| v.len() == 64 && v.bytes().all(|x| x.is_ascii_hexdigit()))
+        .context("Нет SHA-256 установщика")?;
+    Ok(Some(
+        serde_json::json!({"available":version,"name":file,"hash":hash,"size":asset["size"],"current":CURRENT,"portable":crate::platform::portable_dir().is_some()}),
+    ))
+}
 pub fn check_app() -> Result<Value> {
-    let releases: Value = client(15)?
-        .get("https://api.github.com/repos/Darber155/vpnus_desktop/releases?per_page=30")
+    let r: Value = client(20)?
+        .get("https://api.github.com/repos/Darber155/vpnus_desktop/releases/latest")
         .send()?
         .error_for_status()?
         .json()?;
-    let arch = if cfg!(target_arch = "aarch64") {
-        "win-arm64.zip"
-    } else {
-        "win-x64.zip"
+    Ok(release_asset(
+        &r,
+        if cfg!(target_arch = "aarch64") {
+            "arm64"
+        } else {
+            "x64"
+        },
+    )?
+    .unwrap_or_else(|| serde_json::json!({"available":null,"current":CURRENT})))
+}
+pub fn update_app(version: &str) -> Result<()> {
+    use crate::platform::wide;
+    use windows_sys::Win32::UI::{Shell::ShellExecuteW, WindowsAndMessaging::SW_SHOWNORMAL};
+    let latest = check_app()?;
+    ensure!(
+        latest["portable"] == false && latest["available"] == version,
+        "Проверьте доступную версию заново"
+    );
+    let name = latest["name"].as_str().context("Не найден файл")?;
+    let url =
+        format!("https://github.com/Darber155/vpnus_desktop/releases/download/v{version}/{name}");
+    let data = download(&client(45)?, &url, 64 * 1024 * 1024)?;
+    ensure!(
+        data.starts_with(b"MZ")
+            && latest["size"] == data.len() as u64
+            && latest["hash"] == format!("{:x}", Sha256::digest(&data)),
+        "Ошибка проверки установщика. Повторите загрузку."
+    );
+    let dir = crate::platform::user_root().join("updates");
+    fs::create_dir_all(&dir)?;
+    let path = dir.join(name);
+    atomic(&path, &data)?;
+    let rc = unsafe {
+        ShellExecuteW(
+            std::ptr::null_mut(),
+            wide("runas").as_ptr(),
+            wide(&path.to_string_lossy()).as_ptr(),
+            wide("/VERYSILENT /SUPPRESSMSGBOXES /NORESTART /CLOSEAPPLICATIONS").as_ptr(),
+            std::ptr::null(),
+            SW_SHOWNORMAL,
+        )
     };
-    let version = env!("CARGO_PKG_VERSION");
-    for r in releases.as_array().context("Нет информации о релизах")? {
-        if r["draft"] == true || r["prerelease"] == true {
-            continue;
-        }
-        for name in r["assets"]
-            .as_array()
-            .into_iter()
-            .flatten()
-            .filter_map(|a| a["name"].as_str())
-        {
-            if let Some(release) = name
-                .strip_prefix("VpnUs-Rust-")
-                .and_then(|s| s.strip_suffix(arch))
-                .and_then(|s| s.strip_suffix('-'))
-            {
-                if r["tag_name"] == format!("v{release}")
-                    && release.split('.').count() == 3
-                    && release
-                        .split('.')
-                        .all(|segment| segment.parse::<u32>().is_ok())
-                {
-                    return Ok(serde_json::json!({"available":release,"current":version}));
-                }
-            }
-        }
-    }
-    Ok(serde_json::json!({"available":null,"current":version}))
+    ensure!(rc as usize > 32, "Установка отменена или недоступна");
+    Ok(())
+}
+#[test]
+fn stable_assets_only() {
+    use serde_json::json;
+    let mut r = json!({"tag_name":"v2.1.0","draft":false,"prerelease":false,"assets":[{"name":"VpnUs-Setup-2.1.0-x64.exe","digest":format!("sha256:{}","0".repeat(64))}]});
+    assert_eq!(
+        release_asset(&r, "x64").unwrap().unwrap()["available"],
+        "2.1.0"
+    );
+    assert!(release_asset(&r, "arm64").is_err());
+    r["prerelease"] = json!(true);
+    assert!(release_asset(&r, "x64").is_err());
+    r["prerelease"] = json!(false);
+    r["tag_name"] = json!("v1.1.4");
+    assert!(release_asset(&r, "x64").unwrap().is_none());
+    assert!(numbers("2.0.0-beta.1").is_none());
+    assert!(numbers("2.10.0") > numbers("2.9.9"));
 }

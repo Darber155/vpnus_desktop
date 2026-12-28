@@ -122,6 +122,7 @@ async function scenario(browser) {
           result = null
         }
         if (v.cmd === 'ping') result = 19
+        if (v.cmd === 'updates') result = { available: '2.1.0', portable: false, current: '2.0.0' }
         if (v.cmd === 'status') result = status
         if (v.cmd === 'save') profile.settings = v.settings
         if (v.cmd === 'select') profile.settings.selectedNode = v.tag
@@ -169,6 +170,10 @@ async function scenario(browser) {
   await shot('download')
   await click('[data-act=cancelCore]')
   await page.waitForSelector('text=Загрузка отменена')
+  await click('[data-section=about]')
+  await click('[data-act=updates]')
+  await page.waitForSelector('text=Скачать и установить')
+  await click('dialog [data-act=close]')
   await click('[data-page=logs]')
   await page.waitForSelector('.log')
   await click('[data-page=home]')

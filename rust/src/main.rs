@@ -53,6 +53,10 @@ fn handle(local: Option<Shared>, req: &Value, test: bool) -> Result<Value> {
     match cmd {
         "apps" => Ok(platform::apps()),
         "updates" => vpnus::downloads::check_app(),
+        "installUpdate" => {
+            vpnus::downloads::update_app(req["version"].as_str().context("Нет версии")?)?;
+            Ok(Value::Null)
+        }
         "pick" => Ok(platform::pick()),
         "autostart" => Ok(json!(platform::autostart(req["enabled"].as_bool())?)),
         "legacy" => {
@@ -361,6 +365,10 @@ fn launch(test: bool) -> Result<()> {
                     let backend = local.clone();
                     thread::spawn(move || {
                         let result = handle(backend, &req, test);
+                        if req["cmd"] == "installUpdate" && result.is_ok() {
+                            let _ = out.send_event(Msg::Exit);
+                            return;
+                        }
                         let r = match result {
                             Ok(v) => json!({"id":req["id"],"result":v}),
                             Err(e) => json!({"id":req["id"],"error":format!("{e:#}")}),

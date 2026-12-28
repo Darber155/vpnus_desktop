@@ -25,13 +25,39 @@ Write-Output '1.1.4 installed'
 # Simulate the updater releasing VpnUs.exe 1.5 s after spawning the installer.
 $oldUi=Get-Process VpnUs -ErrorAction SilentlyContinue | Where-Object Path -eq $client
 $before=Join-Path $env:ProgramData 'VpnUs\settings.json'
-@{tunMtu=1400;mode='global';autoConnect=$false;localProxyPort=2079;subscriptionUrl=''} |ConvertTo-Json |Set-Content -LiteralPath $before -Encoding utf8
+$cpu=if ($Arch -eq 'arm64') {'arm64'} else {'amd64'}
+$coreHash=if ($Arch -eq 'arm64') {'2BB467039310452380958B821983D5BB4F78FB70A2583914E4BEA8B011582B64'}else{'C2D8BFFF918755808781DFDEEB8581B6C91EB3A243D9A7B55483CFC0C0684D32'}
+$archive=Join-Path $env:RUNNER_TEMP 'core-1142.zip'
+Invoke-WebRequest -Uri "https://github.com/SagerNet/sing-box/releases/download/v1.14.2/sing-box-1.14.2-windows-$cpu.zip" -OutFile $archive
+if ((Get-FileHash $archive).Hash -ne $coreHash){throw 'Core fixture hash mismatch'}
+Expand-Archive -LiteralPath $archive -DestinationPath "$env:RUNNER_TEMP\core-test"
+$coreDir=Join-Path $env:ProgramData 'VpnUs\core'
+New-Item -ItemType Directory -Force -Path $coreDir | Out-Null
+Get-ChildItem "$env:RUNNER_TEMP\core-test" -Recurse -File | Where-Object Name -in 'sing-box.exe','libcronet.dll' | Copy-Item -Destination $coreDir -Force
+$listener=[Net.Sockets.TcpListener]::new([Net.IPAddress]::Loopback,0)
+$listener.Start()
+$incoming=$listener.AcceptTcpClientAsync()
+$url="http://127.0.0.1:$($listener.LocalEndpoint.Port)/test"
+@{tunMtu=1400;mode='global';autoConnect=$false;localProxyPort=2079;subscriptionUrl=$url} |ConvertTo-Json |Set-Content -LiteralPath $before -Encoding utf8
 $log=Join-Path $env:RUNNER_TEMP 'vpnus-install.log'
 try {
     $p=Start-Process -FilePath $installer -ArgumentList ($flags+' /LOG="'+$log+'"') -PassThru -WindowStyle Hidden
     Start-Sleep -Milliseconds 1500
     if ($oldUi) {$oldUi | Stop-Process -ErrorAction SilentlyContinue}
     if (!$p.WaitForExit(120000) -or $p.ExitCode -ne 0) {throw "Setup failed $($p.ExitCode)"}
+    if (!$incoming.Wait(30000)){throw 'No subscription request after upgrade'}
+    $connection=$incoming.Result
+    $stream=$connection.GetStream()
+    $stream.ReadTimeout=10000
+    $buf=New-Object byte[] 8192
+    $len=$stream.Read($buf,0,$buf.Length)
+    if(![Text.Encoding]::ASCII.GetString($buf,0,$len).Contains('GET /test ')){throw 'Subscription URL changed'}
+    $body='trojan://demo@127.0.0.1:1#Upgrade'
+    $crlf=[Environment]::NewLine
+    $response=[Text.Encoding]::ASCII.GetBytes("HTTP/1.1 200 OK"+$crlf+"Content-Length: "+$body.Length+$crlf+"Connection: close"+$crlf+$crlf+$body)
+    $stream.Write($response,0,$response.Length)
+    $connection.Dispose()
+    $listener.Stop()
     Start-Sleep -Seconds 4
     $svc=Get-Service VpnUsRust
     $oldSvc=Get-Service VpnUs
@@ -39,6 +65,11 @@ try {
     if ((Get-Item $client).VersionInfo.ProductVersion -ne $version){throw 'Client was not replaced'}
     if ((Get-FileHash $client).Hash -ne (Get-FileHash "$build\VpnUs-Rust-$version-win-$Arch\VpnUsRust.exe").Hash){throw 'Wrong executable'}
     $file=Join-Path $env:ProgramFiles 'VpnUs Rust\state\profile.json'
+    $profile=Get-Content $file -Raw|ConvertFrom-Json
+    if($profile.nodes[0].name -ne 'Upgrade' -or $profile.settings.subscriptionUrl -ne $url){throw 'Subscription migration failed'}
+    $migrated=Join-Path (Split-Path -Parent $file) 'core-1.14.2\sing-box.exe'
+    if((Get-FileHash $migrated).Hash -ne (Get-FileHash "$coreDir\sing-box.exe").Hash){throw 'Core migration failed'}
+    Write-Output 'Legacy subscription and verified core migration OK'
     if ((Get-Content $file -Raw|ConvertFrom-Json).settings.localProxyPort -ne 2079 -or !(Test-Path $before)){throw 'Migration failed'}
     Invoke-VpnUsFixture $client '--check-service'
     $newUi=Get-Process VpnUs -ErrorAction SilentlyContinue |Where-Object Path -eq $client

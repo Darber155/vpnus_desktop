@@ -970,12 +970,30 @@ const actions = {
     toast('Проверка GitHub…', false, true)
     try {
       const u = await rpc('updates')
-      toast(
-        !u.available
-          ? 'Новых стабильных версий нет'
-          : u.available === u.current
-            ? 'Установлена последняя версия'
-            : 'На GitHub опубликован VpnUs Rust ' + u.available,
+      if (!u.available) return toast('Установлена последняя стабильная версия')
+      $('#toast').className = ''
+      if (u.portable)
+        return ask(
+          'Доступна версия ' + u.available,
+          'Скачайте архив для своей архитектуры, закройте клиент и распакуйте его в текущую папку. Сохраните каталог data.',
+          'Открыть релиз',
+          () => rpc('releases'),
+        )
+      ask(
+        'Доступна версия ' + u.available,
+        'Клиент проверит контрольную сумму установщика. Во время обновления VPN отключится. После подтверждения Windows приложение перезапустится.',
+        'Скачать и установить',
+        async () => {
+          busy = true
+          toast('Загрузка и проверка установщика…', false, true)
+          try {
+            await rpc('installUpdate', { version: u.available })
+          } catch (e) {
+            fail(e)
+          } finally {
+            busy = false
+          }
+        },
       )
     } catch (e) {
       fail(e)
@@ -1162,8 +1180,7 @@ async function init() {
     setInterval(poll, 1200)
     if (!profile.nodes.length && !profile.updated && profile.settings.subscriptionUrl) {
       await change('refresh', {}, 'Подписка перенесена', 'Перенос подписки из VpnUs 1.x…')
-      if (profile.nodes.length && !st.core)
-        await change('core', {}, 'Ядро готово', 'Установка sing-box…')
+      if (profile.nodes.length && !st.core) await change('core', {}, 'Ядро готово', 'Установка sing-box…')
     }
   } catch (e) {
     if (window.__smoke) {
