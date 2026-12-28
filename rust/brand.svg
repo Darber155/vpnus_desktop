@@ -1,0 +1,21 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="256" height="256" viewBox="0 0 256 256">
+  <defs>
+    <linearGradient id="glass" x2=".8" y2="1">
+      <stop stop-color="#21463f"/><stop offset=".52" stop-color="#102925"/><stop offset="1" stop-color="#0b151d"/>
+    </linearGradient>
+    <linearGradient id="rim" x2=".6" y2="1">
+      <stop stop-color="#60c5aa"/><stop offset="1" stop-color="#20333a"/>
+    </linearGradient>
+    <linearGradient id="wing" x2=".6" y2="1">
+      <stop stop-color="#ccfff0"/><stop offset=".5" stop-color="#72f0c3"/><stop offset="1" stop-color="#35c7a6"/>
+    </linearGradient>
+    <linearGradient id="fold" x2="0" y2="1">
+      <stop stop-color="#66ecc9"/><stop offset="1" stop-color="#158681"/>
+    </linearGradient>
+  </defs>
+  <rect x="7" y="7" width="242" height="242" rx="63" stroke="url(#rim)" stroke-width="4" fill="url(#glass)"/>
+  <path d="M37 71Q34 65 42 65H76Q86 65 91 74L151 182L141 200Q128 221 115 200Z" fill="url(#fold)"/>
+  <path d="M96 165L147 74Q152 65 162 65H214Q222 65 219 71L145 199Q136 216 122 210Q115 207 111 199Z" fill="url(#wing)"/>
+  <path d="M96 165L132 102L148 132L113 193Z" fill="#08736a" opacity=".18"/>
+  <path d="M105 64H137L121 93Z" fill="#94f9da"/>
+</svg>

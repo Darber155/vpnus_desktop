@@ -303,10 +303,10 @@ pub fn update_app(version: &str) -> Result<()> {
 #[test]
 fn stable_assets_only() {
     use serde_json::json;
-    let mut r = json!({"tag_name":"v2.1.0","draft":false,"prerelease":false,"assets":[{"name":"VpnUs-Setup-2.1.0-x64.exe","digest":format!("sha256:{}","0".repeat(64))}]});
+    let mut r = json!({"tag_name":"v2.2.0","draft":false,"prerelease":false,"assets":[{"name":"VpnUs-Setup-2.2.0-x64.exe","digest":format!("sha256:{}","0".repeat(64))}]});
     assert_eq!(
         release_asset(&r, "x64").unwrap().unwrap()["available"],
-        "2.1.0"
+        "2.2.0"
     );
     assert!(release_asset(&r, "arm64").is_err());
     r["prerelease"] = json!(true);

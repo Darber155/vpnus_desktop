@@ -1,6 +1,6 @@
 [package]
 name = "vpnus"
-version = "2.0.0"
+version = "2.1.0"
 edition = "2024"
 default-run = "VpnUsRust"
 
@@ -23,16 +23,33 @@ sha2 = "0.10"
 reqwest = {version = "0.12", default-features = false, features = ["blocking","native-tls","cookies","json","gzip"]}
 url = "2"
 zip = { version = "4", default-features = false, features = ["deflate"] }
-wry = "0.53"
-tao = "0.34"
+iced = {version = "0.14",default-features=false,features=["tiny-skia","svg","canvas","tokio","crisp"]}
 tray-icon = {version="0.21",default-features=false}
 windows-service = "0.8"
 windows = { version = "0.61", features=["Win32_System_Com","Win32_UI_Shell","Win32_Storage_FileSystem"] }
-windows-sys = {version="0.61", features=["Win32_Foundation","Win32_System_Pipes","Win32_System_Threading","Win32_System_IO","Win32_Security","Win32_Security_Authorization","Win32_Storage_FileSystem","Win32_UI_Shell","Win32_UI_WindowsAndMessaging","Win32_UI_Controls_Dialogs","Win32_System_Diagnostics_ToolHelp","Win32_System_Memory","Win32_System_JobObjects","Win32_System_Registry","Win32_Security_Cryptography","Win32_NetworkManagement_IpHelper","Win32_Networking_WinSock"]}
+windows-sys = {version="0.61", features=["Win32_Foundation","Win32_System_Pipes","Win32_System_Threading","Win32_System_IO","Win32_System_Time","Win32_Security","Win32_Security_Authorization","Win32_Storage_FileSystem","Win32_UI_Shell","Win32_UI_WindowsAndMessaging","Win32_UI_Controls_Dialogs","Win32_System_Diagnostics_ToolHelp","Win32_System_Memory","Win32_System_JobObjects","Win32_System_Registry","Win32_Security_Cryptography","Win32_NetworkManagement_IpHelper","Win32_Networking_WinSock"]}
 winreg="0.55"
 getrandom="0.3"
+png="0.18"
+tokio={version="1",features=["rt","sync"]}
 [profile.release]
 strip=true
 opt-level = "s"
 [profile.dev]
 debug=0
+
+[features]
+ui-test = []
+
+[dev-dependencies]
+resvg = { version = "0.45", default-features = false }
+tiny-skia = "0.11"
+# Favor frame time for the software renderer, keep the rest of the binary small.
+[profile.release.package.tiny-skia]
+opt-level = 3
+[profile.release.package.tiny-skia-path]
+opt-level = 3
+[profile.release.package.iced_tiny_skia]
+opt-level = 3
+[profile.release.package.iced_graphics]
+opt-level = 3
