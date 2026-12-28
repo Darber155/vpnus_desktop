@@ -220,8 +220,10 @@ mod tests {
         ui.set_status(json!({"running":true}));
         let _ = ui.update(M::Pong(e, "before".into(), Some(10)));
         assert!(ui.delays.is_empty());
-        assert!(ui.animating());
+        // update() samples wall time. Check the transition at a fixed instant,
+        // independent of UI initialization time on a cold Windows runner.
         ui.clock = ui.conn_time + Duration::from_millis(260);
+        assert!(ui.animating());
         assert!((ui.power() - 0.5).abs() < 0.01);
         ui.set_status(json!({"running":false}));
         assert!((ui.power() - 0.5).abs() < 0.01);
