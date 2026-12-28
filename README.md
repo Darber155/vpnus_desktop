@@ -1,5 +1,7 @@
 # VpnUs — VPN-клиент для Windows 11 на ядре sing-box
 
+> **[VpnUs Rust 2.0 Beta 1](rust/README.md)** для Windows x64 доступен отдельно. [Скачать предварительную сборку](https://github.com/Darber155/vpnus_desktop/releases/tag/rust-v2.0.0-beta.1). Инструкции ниже относятся к стабильной версии 1.x.
+
 Клиент с главной фичей **«VPN только для выбранных приложений»** (per-app split tunneling),
 поддержкой Happ/v2rayNG-совместимых подписок, TUN-режимом через службу Windows
 (интерфейс не требует прав администратора) и обновлением ядра/приложения из GitHub.
