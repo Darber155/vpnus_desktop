@@ -13,7 +13,7 @@ use std::{
 fn client(secs: u64) -> Result<Client> {
     Ok(Client::builder()
         .https_only(true)
-        .user_agent("VpnUsRust/2.0")
+        .user_agent(concat!("VpnUsRust/", env!("CARGO_PKG_VERSION")))
         .no_proxy()
         .timeout(Duration::from_secs(secs))
         .build()?)
@@ -266,8 +266,6 @@ pub fn check_app() -> Result<Value> {
     .unwrap_or_else(|| serde_json::json!({"available":null,"current":CURRENT})))
 }
 pub fn update_app(version: &str) -> Result<()> {
-    use crate::platform::wide;
-    use windows_sys::Win32::UI::{Shell::ShellExecuteW, WindowsAndMessaging::SW_SHOWNORMAL};
     let latest = check_app()?;
     ensure!(
         latest["portable"] == false && latest["available"] == version,
@@ -276,23 +274,71 @@ pub fn update_app(version: &str) -> Result<()> {
     let name = latest["name"].as_str().context("Не найден файл")?;
     let url =
         format!("https://github.com/Darber155/vpnus_desktop/releases/download/v{version}/{name}");
-    let data = download(&client(45)?, &url, 64 * 1024 * 1024)?;
+    let size = latest["size"].as_u64().context("Нет размера установщика")?;
+    let hash = latest["hash"].as_str().context("Нет SHA-256")?;
+    install_verified(
+        name,
+        &url,
+        size,
+        hash,
+        "/VERYSILENT /SUPPRESSMSGBOXES /NORESTART /CLOSEAPPLICATIONS",
+    )
+}
+pub fn install_filter() -> Result<()> {
+    ensure!(!crate::app_filter::installed(), "ProxiFyre уже установлен");
+    let (arch, size, hash) = if cfg!(target_arch = "aarch64") {
+        (
+            "arm64",
+            2912364,
+            "643503b9356bef7139151e144df90b55360b4ae206363bc74039fae74e0969df",
+        )
+    } else {
+        (
+            "x64",
+            3010984,
+            "95e27f766e74686f3787760a3e668534f399dba19e3db8e1375aaa8a3ba99c7b",
+        )
+    };
+    let name = format!("ProxiFyre-2.13.1-win-{arch}-setup.exe");
+    let url = format!("https://github.com/wiresock/proxifyre/releases/download/v2.13.1/{name}");
+    // Let the user review and approve the driver in the vendor's installer.
+    install_verified(&name, &url, size, hash, "/norestart")
+}
+fn install_verified(name: &str, url: &str, size: u64, hash: &str, args: &str) -> Result<()> {
+    use crate::platform::wide;
+    use std::os::windows::fs::OpenOptionsExt;
+    use windows_sys::Win32::UI::{Shell::ShellExecuteW, WindowsAndMessaging::SW_SHOWNORMAL};
+    ensure!(
+        (1..=64 * 1024 * 1024).contains(&size),
+        "Недопустимый размер установщика"
+    );
+    let data = download(&client(90)?, url, size)?;
     ensure!(
         data.starts_with(b"MZ")
-            && latest["size"] == data.len() as u64
-            && latest["hash"] == format!("{:x}", Sha256::digest(&data)),
+            && size == data.len() as u64
+            && hash.eq_ignore_ascii_case(&format!("{:x}", Sha256::digest(&data))),
         "Ошибка проверки установщика. Повторите загрузку."
     );
     let dir = crate::platform::user_root().join("updates");
     fs::create_dir_all(&dir)?;
     let path = dir.join(name);
     atomic(&path, &data)?;
+    let mut file = fs::OpenOptions::new()
+        .read(true)
+        .share_mode(1)
+        .open(&path)?;
+    let mut digest = Sha256::new();
+    ensure!(
+        std::io::copy(&mut file, &mut digest)? == size
+            && hash.eq_ignore_ascii_case(&format!("{:x}", digest.finalize())),
+        "Загруженный файл изменён"
+    );
     let rc = unsafe {
         ShellExecuteW(
             std::ptr::null_mut(),
             wide("runas").as_ptr(),
             wide(&path.to_string_lossy()).as_ptr(),
-            wide("/VERYSILENT /SUPPRESSMSGBOXES /NORESTART /CLOSEAPPLICATIONS").as_ptr(),
+            wide(args).as_ptr(),
             std::ptr::null(),
             SW_SHOWNORMAL,
         )

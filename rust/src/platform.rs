@@ -4,7 +4,6 @@ use std::{
     collections::BTreeMap,
     os::windows::io::{AsRawHandle, FromRawHandle, OwnedHandle},
     path::{Path, PathBuf},
-    process::Child,
     ptr::{null, null_mut},
 };
 use windows_sys::Win32::{
@@ -23,7 +22,7 @@ fn string(data: &[u16]) -> String {
 pub fn admin() -> bool {
     unsafe { IsUserAnAdmin() != 0 }
 }
-pub fn protect(child: &Child) -> Result<OwnedHandle> {
+pub fn protect(child: &impl AsRawHandle) -> Result<OwnedHandle> {
     // The kernel closes the tunnel even when the supervisor itself crashes.
     unsafe {
         let job = CreateJobObjectW(null(), null());

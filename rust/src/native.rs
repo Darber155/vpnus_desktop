@@ -34,7 +34,11 @@ pub fn handle(local: Option<Shared>, req: &Value, test: bool) -> Result<Value> {
     }
     match cmd {
         "apps" => Ok(platform::apps()),
-        "updates" => vpnus::downloads::check_app(),
+        "updates" | "backgroundUpdate" => vpnus::downloads::check_app(),
+        "installFilter" => {
+            vpnus::downloads::install_filter()?;
+            Ok(Value::Null)
+        }
         "installUpdate" => {
             vpnus::downloads::update_app(req["version"].as_str().context("Нет версии")?)?;
             Ok(Value::Null)
@@ -70,11 +74,12 @@ pub fn handle(local: Option<Shared>, req: &Value, test: bool) -> Result<Value> {
             Ok(json!(path))
         }
         "releases" => {
+            let url = "https://github.com/Darber155/vpnus_desktop/releases";
             unsafe {
                 windows_sys::Win32::UI::Shell::ShellExecuteW(
                     null_mut(),
                     wide("open").as_ptr(),
-                    wide("https://github.com/Darber155/vpnus_desktop/releases").as_ptr(),
+                    wide(url).as_ptr(),
                     null(),
                     null(),
                     SW_SHOWNORMAL,

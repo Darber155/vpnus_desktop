@@ -1,3 +1,4 @@
+pub mod app_filter;
 pub mod config;
 pub mod downloads;
 pub mod engine;

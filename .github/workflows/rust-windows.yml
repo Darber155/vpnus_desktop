@@ -55,7 +55,9 @@ jobs:
           cargo test --release --locked
           if($LASTEXITCODE){throw 'Regression failures'}
           cargo test --release --locked --lib -- --include-ignored
-      - name: Test silent 1.1.4 upgrade, repair and uninstall
+      - name: Test upgrades from 1.1.4, 2.0.0 and 2.1.0, repair, filtering and uninstall
+        env:
+          VPNUS_TEST_FILTER: '1'
         run: .\tests\upgrade.ps1 -Arch ${{ matrix.arch }}
       - uses: actions/upload-artifact@v4
         with:

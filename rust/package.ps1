@@ -14,7 +14,11 @@ try {
     New-Item -ItemType Directory -Force -Path $folder | Out-Null
     $files = @()
     foreach ($file in 'VpnUsRust.exe','VpnUsRustService.exe') {
-        $files += Join-Path $metadata.target_directory "release\$file"
+        $binary = Join-Path $metadata.target_directory "release\$file"
+        if ((Get-Item -LiteralPath $binary).VersionInfo.ProductVersion -ne $version) {
+            throw "$file version must match Cargo.toml ($version). Check app.rc and rc.exe."
+        }
+        $files += $binary
     }
     foreach ($file in 'README.md','Install.cmd','Uninstall.cmd','Proxy.cmd') {
         $files += Join-Path $PSScriptRoot $file

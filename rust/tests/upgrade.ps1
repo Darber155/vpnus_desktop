@@ -85,35 +85,51 @@ try {
     if((Get-Service VpnUsRust -ErrorAction SilentlyContinue) -or !(Test-Path $file) -or !(Test-Path $before)){throw 'Uninstall failed'}
     Write-Output 'Repair and uninstall preserved both settings files'
 
-    # Reinstall the previous public Rust build against the retained test profile.
-    # The 2.0 updater exits immediately after starting Setup with these same flags.
-    $previousName="VpnUs-Setup-2.0.0-$Arch.exe"
-    $previous=Join-Path $env:RUNNER_TEMP $previousName
-    $previousHash=if ($Arch -eq 'arm64') {
-        'b5ed03255a2a2b5d591f55e3df58330bb9c611ba51d0542d39128ba2bc9fd867'
-    } else {
-        '3485ba8cdd3fb015d32952f93be641b0d44512e84fdff8d4788563b17cdbcbfd'
+    # Reinstall both public Rust builds against the retained test profile.
+    $hashes=@{
+        '2.0.0'=@{
+            arm64='b5ed03255a2a2b5d591f55e3df58330bb9c611ba51d0542d39128ba2bc9fd867'
+            x64='3485ba8cdd3fb015d32952f93be641b0d44512e84fdff8d4788563b17cdbcbfd'
+        }
+        '2.1.0'=@{
+            arm64='cd38852210dbd5bcddd1204eee24a22f402c2bcdcb99bf96d6bf3aedf31e603a'
+            x64='6a19d63259c326487f7ea81deda786bb809358894102ab93e210240e733cea05'
+        }
     }
-    Invoke-WebRequest -Uri "https://github.com/Darber155/vpnus_desktop/releases/download/v2.0.0/$previousName" -OutFile $previous
-    if ((Get-FileHash $previous).Hash -ne $previousHash){throw '2.0.0 setup hash mismatch'}
-    Invoke-VpnUsFixture $previous ($flags+' /NOLAUNCH=1')
-    if ((Get-Item $client).VersionInfo.ProductVersion -ne '2.0.0'){throw 'Previous Rust version not installed'}
-    Invoke-VpnUsFixture $client '--check-service'
-    $savedProfile=(Get-FileHash $file).Hash
-    $savedCore=(Get-FileHash $migrated).Hash
-    $log=Join-Path $env:RUNNER_TEMP 'vpnus-rust-update.log'
-    Invoke-VpnUsFixture $installer ($flags+' /LOG="'+$log+'"')
-    Start-Sleep -Seconds 4
-    if ((Get-Item $client).VersionInfo.ProductVersion -ne $version){throw 'Rust update version mismatch'}
-    if ((Get-FileHash $client).Hash -ne (Get-FileHash "$build\VpnUs-Rust-$version-win-$Arch\VpnUsRust.exe").Hash){throw 'Wrong Rust upgrade executable'}
-    if ((Get-Service VpnUsRust).Status -ne 'Running'){throw 'Service did not restart'}
-    Invoke-VpnUsFixture $client '--check-service'
-    if ((Get-FileHash $file).Hash -ne $savedProfile -or (Get-FileHash $migrated).Hash -ne $savedCore){throw 'Profile or core changed during update'}
-    $updatedUi=Get-Process VpnUs -ErrorAction SilentlyContinue | Where-Object Path -eq $client
-    if (!$updatedUi){throw 'Rust upgrade did not restart the client'}
-    Write-Output "2.0.0 to $version on $Arch verified. Client, profile, core, IPC, service and relaunch OK."
-    $updatedUi | Stop-Process
-    Invoke-VpnUsFixture $uninstaller.FullName '/VERYSILENT /SUPPRESSMSGBOXES /NORESTART'
+    foreach ($oldVersion in '2.0.0','2.1.0') {
+        $previousName="VpnUs-Setup-$oldVersion-$Arch.exe"
+        $previous=Join-Path $env:RUNNER_TEMP $previousName
+        $previousHash=$hashes[$oldVersion][$Arch]
+        Invoke-WebRequest -Uri "https://github.com/Darber155/vpnus_desktop/releases/download/v$oldVersion/$previousName" -OutFile $previous
+        if ((Get-FileHash $previous).Hash -ne $previousHash){throw "Setup hash mismatch for $oldVersion"}
+        Invoke-VpnUsFixture $previous ($flags+' /NOLAUNCH=1')
+        if ((Get-Item $client).VersionInfo.ProductVersion -ne $oldVersion){throw 'Previous Rust version not installed'}
+        Invoke-VpnUsFixture $client '--check-service'
+        $savedProfile=(Get-FileHash $file).Hash
+        $savedCore=(Get-FileHash $migrated).Hash
+        $log=Join-Path $env:RUNNER_TEMP 'vpnus-rust-update-$oldVersion.log'
+        Invoke-VpnUsFixture $installer ($flags+' /LOG="'+$log+'"')
+        Start-Sleep -Seconds 4
+        if ((Get-Item $client).VersionInfo.ProductVersion -ne $version){throw 'Rust update version mismatch'}
+        if ((Get-FileHash $client).Hash -ne (Get-FileHash "$build\VpnUs-Rust-$version-win-$Arch\VpnUsRust.exe").Hash){throw 'Wrong Rust upgrade executable'}
+        if ((Get-Service VpnUsRust).Status -ne 'Running'){throw 'Service did not restart'}
+        Invoke-VpnUsFixture $client '--check-service'
+        if ((Get-FileHash $file).Hash -ne $savedProfile -or (Get-FileHash $migrated).Hash -ne $savedCore){throw 'Profile or core changed during update'}
+        $updatedUi=Get-Process VpnUs -ErrorAction SilentlyContinue | Where-Object Path -eq $client
+        if (!$updatedUi){throw 'Rust upgrade did not restart the client'}
+        Write-Output "$oldVersion to $version on $Arch verified. Client, profile, core, IPC, service and relaunch OK."
+        $updatedUi | Stop-Process
+        if($oldVersion -eq '2.1.0'){
+            $env:VPNUS_SINGBOX=$migrated
+            cargo test --release --locked --test regression selected_socks_udp -- --ignored
+            if($LASTEXITCODE){throw 'SOCKS UDP regression'}
+            if($env:VPNUS_TEST_FILTER -eq '1'){
+                & "$PSScriptRoot\filter.ps1" -Arch $Arch
+            }
+        }
+        Invoke-VpnUsFixture $uninstaller.FullName '/VERYSILENT /SUPPRESSMSGBOXES /NORESTART'
+        Start-Sleep -Seconds 2
+    }
 } catch {
     if(Test-Path $log){Get-Content $log -Tail 50}
     Get-Service VpnUs,VpnUsRust -ErrorAction SilentlyContinue | Format-Table Name,StartType,Status

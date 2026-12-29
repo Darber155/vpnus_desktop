@@ -70,6 +70,7 @@ fn lookup(choices: &[(Key, Key)], v: &Value) -> Key {
 #[derive(Clone, Debug)]
 enum M {
     Boot,
+    CheckRelease,
     Tick,
     Frame(Instant),
     Event(window::Event),
@@ -323,6 +324,9 @@ impl Ui {
     }
     fn subscriptions(&self) -> Subscription<M> {
         let mut subs = vec![iced::event::listen_with(key_event)];
+        if !self.session.test {
+            subs.push(iced::time::every(Duration::from_secs(6 * 3600)).map(|_| M::CheckRelease));
+        }
         if self.session.test {
             subs.push(iced::time::every(Duration::from_millis(240)).map(|_| M::Capture));
         } else if self.visible && !self.minimized {
@@ -514,11 +518,15 @@ impl Ui {
                 self.polling = true;
                 if !self.session.test {
                     jobs.push(self.rpc("autostart", json!({})));
+                    jobs.push(self.rpc("backgroundUpdate", json!({})));
                     if self._tray.is_none() {
                         jobs.push(Task::done(M::Show))
                     }
                 }
                 return Task::batch(jobs);
+            }
+            M::CheckRelease if self.busy.is_none() && self.modal.is_none() => {
+                return self.rpc("backgroundUpdate", json!({}));
             }
             M::Tick => {
                 if self.toast.as_ref().is_some_and(|t| t.2 < self.clock) {
@@ -666,6 +674,8 @@ impl Ui {
                     return self.update(M::Act("help"));
                 } else if !yes(&self.st, "core") {
                     return self.update(M::Act("core"));
+                } else if self.needs_filter() {
+                    return self.update(M::Act("filterDownload"));
                 } else {
                     return self.change("connect", json!({}));
                 }
@@ -767,6 +777,13 @@ impl Ui {
         }
         Task::none()
     }
+    fn needs_filter(&self) -> bool {
+        !yes(&self.st, "proxyOnly")
+            && self.draft["mode"] == "perApp"
+            && self.draft["appSplit"] == "onlySelected"
+            && !list(&self.draft["selectedApps"]).is_empty()
+            && !yes(&self.st, "filterInstalled")
+    }
     fn dirty_elsewhere(&self) -> bool {
         self.dirty && self.page != 2
     }
@@ -800,6 +817,9 @@ impl Ui {
         }
         match cmd {
         "save"=>{
+            if self.running() && self.needs_filter() {
+                return self.action("filterDownload");
+            }
             let mut s=self.draft.clone();
             for key in ["clashApiPort","localProxyPort","tunMtu","subscriptionUpdateHours"]{
                 if let Some(entry)=s[key].as_str(){
@@ -838,12 +858,24 @@ impl Ui {
         "route" if yes(&self.st,"proxyOnly")=>{self.tab=1;return self.navigate(3)}
         "route"=>return self.navigate(2),
         "restart" if !self.running()=>return self.update(M::Toggle),
+        "filterDownload"=>self.ask("installFilter","Режим без TUN","Загрузить с GitHub проверенный по SHA-256 установщик ProxiFyre 2.13.1? Он установит сетевой драйвер Windows Packet Filter. Сеть может ненадолго отключиться. После установки повторите подключение или сохранение.","Загрузить и открыть"),
         "pick"|"cancelCore"|"logs"|"folder"|"releases"|"state"=>return self.rpc(cmd,json!({})),
         _=>return self.change(cmd,json!({}))
     }
         Task::none()
     }
     fn reply(&mut self, cmd: Key, result: Result<Value, String>) -> Work {
+        // A delayed background reply must never change a pending confirmation,
+        // interrupt edits or bring the window to the front during a game.
+        if cmd == "backgroundUpdate" {
+            if self.busy.is_none()
+                && self.modal.is_none()
+                && let Ok(v) = result
+            {
+                self.next_version = val(&v, "available");
+            }
+            return Task::none();
+        }
         if matches!(cmd, "status" | "state") {
             self.polling = false;
         }
@@ -933,6 +965,9 @@ impl Ui {
                 }
             }
             "installUpdate" => return self.update(M::Exit),
+            "installFilter" => {
+                self.note("Завершите установку ProxiFyre и повторите действие", false)
+            }
             _ if v["profile"].is_object() => {
                 let first_import = cmd == "refresh"
                     && self.profile["updated"] == 0

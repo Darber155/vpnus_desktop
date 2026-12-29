@@ -1,4 +1,4 @@
-use crate::{Db, Mode, Settings, Split};
+use crate::{Db, Mode, Settings, Split, app_filter};
 use anyhow::{Result, ensure};
 use serde_json::{Value, json};
 use std::{
@@ -12,6 +12,7 @@ pub const GAMES: &str = "geosite-category-games";
 pub const ADS: &str = "geosite-ads";
 pub fn games_direct(s: &Settings) -> bool {
     s.bypass_games
+        && !app_filter::enabled(s, false)
         && !(s.mode == Mode::Selective
             && s.selective_rule_sets.iter().any(|r| r == "category-games"))
 }
@@ -40,20 +41,16 @@ pub fn catalog(s: &Settings) -> BTreeMap<String, String> {
             "https://raw.githubusercontent.com/SagerNet/sing-geoip/rule-set/geoip-ru.srs".into(),
         );
     }
-    if s.mode == Mode::BypassBlocked
-        || (s.mode == Mode::PerApp && s.app_split == Split::OnlySelected)
-    {
+    if s.mode == Mode::BypassBlocked {
         const BASE: &str = "https://github.com/1andrevich/Re-filter-lists/releases/latest/download";
         files.insert(
             "refilter-domains".into(),
             format!("{BASE}/ruleset-domain-refilter_domains.srs"),
         );
-        if s.mode == Mode::BypassBlocked {
-            files.insert(
-                "refilter-ips".into(),
-                format!("{BASE}/ruleset-ip-refilter_ipsum.srs"),
-            );
-        }
+        files.insert(
+            "refilter-ips".into(),
+            format!("{BASE}/ruleset-ip-refilter_ipsum.srs"),
+        );
     }
     files
 }
@@ -100,11 +97,15 @@ pub fn build(db: &Db, root: &Path, secret: &str, proxy_only: bool) -> Result<Val
     out.extend(db.nodes.iter().map(|n| n.outbound.clone()));
     out.push(json!({"type":"direct","tag":"direct"}));
     let mut inputs = vec![];
-    let mut rules = vec![
-        json!({"action":"sniff"}),
-        json!({"port":53,"action":"hijack-dns"}),
-    ];
-    if !proxy_only {
+    let filtered = app_filter::enabled(s, proxy_only);
+    let tun = !proxy_only && !filtered;
+    let mut rules = vec![json!({"action":"sniff"})];
+    if filtered {
+        app_filter::paths(s)?;
+        inputs.push(app_filter::inbound(s, secret));
+    }
+    if tun {
+        rules.push(json!({"port":53,"action":"hijack-dns"}));
         inputs.push(json!({"type":"tun","tag":"tun-in","interface_name":s.tun_interface,"address":["172.19.0.1/30","fdfe:dcba:9876::1/126"],"mtu":s.tun_mtu,"auto_route":true,"strict_route":false,"stack":s.tun_stack,
       "route_exclude_address":["10.0.0.0/8","172.16.0.0/12","192.168.0.0/16","169.254.0.0/16","127.0.0.0/8","::1/128","fc00::/7","fe80::/10"]}));
     }
@@ -119,7 +120,9 @@ pub fn build(db: &Db, root: &Path, secret: &str, proxy_only: bool) -> Result<Val
         "Для локального режима укажите порт прокси"
     );
     rules.push(json!({"ip_is_private":true,"action":"route","outbound":"direct"}));
-    rules.push(json!({"process_name":["VpnUsRust.exe","VpnUsRustService.exe","sing-box.exe","VpnUs.exe","VpnUs.Service.exe","TiWorker.exe","TrustedInstaller.exe","MoUsoCoreWorker.exe","UsoClient.exe","wusa.exe","SetupHost.exe","WaaSMedic.exe","WindowsUpdateBox.exe"],"action":"route","outbound":"direct"}));
+    if tun {
+        rules.push(json!({"process_name":["VpnUsRust.exe","VpnUsRustService.exe","sing-box.exe","VpnUs.exe","VpnUs.Service.exe","TiWorker.exe","TrustedInstaller.exe","MoUsoCoreWorker.exe","UsoClient.exe","wusa.exe","SetupHost.exe","WaaSMedic.exe","WindowsUpdateBox.exe"],"action":"route","outbound":"direct"}));
+    }
     let mut used = BTreeSet::new();
     let mut sets = vec![];
     for tag in catalog(s).into_keys() {
@@ -162,13 +165,10 @@ pub fn build(db: &Db, root: &Path, secret: &str, proxy_only: bool) -> Result<Val
     let mut final_route = "proxy";
     match s.mode {
         Mode::PerApp => {
-            if s.app_split != Split::AllThroughVpn {
-                let target = if s.app_split == Split::OnlySelected {
-                    final_route = "direct";
-                    "proxy"
-                } else {
-                    "direct"
-                };
+            // The allowlist is applied before the SOCKS listener. Only the
+            // inverse split needs process matching inside sing-box.
+            if s.app_split == Split::AllExceptSelected {
+                let target = "direct";
                 let paths: Vec<_> = s
                     .selected_apps
                     .iter()
@@ -179,9 +179,6 @@ pub fn build(db: &Db, root: &Path, secret: &str, proxy_only: bool) -> Result<Val
                         json!({"process_path_regex":paths,"action":"route","outbound":target}),
                     );
                     dns.push(json!({"process_path_regex":paths,"server":format!("dns-{target}")}));
-                }
-                if target == "proxy" && used.contains("refilter-domains") {
-                    dns.push(json!({"rule_set":["refilter-domains"],"server":"dns-proxy"}));
                 }
             }
         }
@@ -230,7 +227,7 @@ pub fn build(db: &Db, root: &Path, secret: &str, proxy_only: bool) -> Result<Val
     Ok(json!({
        "log":{"level":s.log_level,"timestamp":true},
        "inbounds":inputs,"outbounds":out,
-       "route":{"auto_detect_interface":true,"find_process":true,"default_domain_resolver":"dns-direct","rules":rules,"rule_set":sets,"final":final_route},
+       "route":{"auto_detect_interface":tun,"find_process":tun,"default_domain_resolver":"dns-direct","rules":rules,"rule_set":sets,"final":final_route},
        "dns":{"servers":[{"type":"udp","tag":"dns-direct","server":s.dns_direct},{"type":"udp","tag":"dns-proxy","server":s.dns_proxy,"detour":"proxy"}],"rules":dns,"final":format!("dns-{final_route}"),"strategy":s.dns_strategy},
        "experimental":{"clash_api":{"external_controller":format!("127.0.0.1:{}",s.clash_api_port),"secret":secret,"default_mode":"rule"}}
     }))

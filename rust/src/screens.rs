@@ -85,6 +85,12 @@ fn stamp(value: &Value, day: bool) -> String {
 impl Ui {
     pub fn view(&self, _: window::Id) -> E<'_> {
         let extra: E = match self.page {
+            0 if !self.next_version.is_empty() => action(
+                &format!("Обновить до {}", self.next_version),
+                "save",
+                M::Act("updates"),
+                true,
+            ),
             0 if !val(&self.profile["settings"], "subscriptionUrl").is_empty() => {
                 ghost("Обновить подписку", "sync", M::Act("refresh"))
             }
@@ -647,6 +653,29 @@ impl Ui {
         }
         let mut col = column![group(rows)].spacing(17);
         if s["mode"] == "perApp" && s["appSplit"] != "allThroughVpn" {
+            if s["appSplit"] == "onlySelected" {
+                let info = if list(&s["selectedApps"]).is_empty() {
+                    "Список пуст. Все приложения используют сеть Windows напрямую."
+                } else if yes(&self.st, "appFilter") && !self.dirty {
+                    "Фильтр активен · Без TUN. Остальные программы и системный DNS используют сеть Windows."
+                } else if yes(&self.st, "filterInstalled") {
+                    "Без TUN · Только выбранные .exe идут через VPN. Для дочерних процессов нужны отдельные правила."
+                } else {
+                    "Без TUN · Для выбранных программ нужны ProxiFyre 2.13.1 и Windows Packet Filter. Системный DNS остаётся прямым."
+                };
+                if yes(&self.st, "filterInstalled") {
+                    col = col.push(note(info));
+                } else {
+                    col = col.push(
+                        row![
+                            container(note(info)).width(Fill),
+                            act("Установить фильтр", "", "filterDownload")
+                        ]
+                        .spacing(10)
+                        .align_y(Center),
+                    );
+                }
+            }
             let chosen = list(&s["selectedApps"]);
             let selected: HashSet<_> = chosen
                 .iter()
@@ -874,7 +903,7 @@ impl Ui {
         _=>{
             col=col.push(card(column![
                 row![svg(svg::Handle::from_memory(include_bytes!("../brand.svg").as_slice())).width(48).height(48),strong(format!("VpnUs {VERSION}"),21.,WHITE)].spacing(13).align_y(Center),
-                label("Клиент для Windows на Rust и Iced. Ядро sing-box устанавливается отдельно.",14.,MUTED),
+                label("Проверяем обновления при запуске и каждые 6 часов. Установка только с вашего подтверждения.",14.,MUTED),
                 line(),note("Ctrl + 1…5 — разделы     ·     Ctrl + Shift + C — подключение     ·     Ctrl + Shift + R — обновление подписки"),
                 row![act("Проверить обновления","sync","updates"),act("Релизы","link","releases"),act("Папка клиента","","folder")].spacing(9)
             ].spacing(18),24))
@@ -952,6 +981,7 @@ impl Ui {
                 "disconnect" => "Отключение…",
                 "restart" => "Перезапуск…",
                 "installUpdate" => "Загрузка обновления…",
+                "installFilter" => "Загрузка ProxiFyre…",
                 "updates" => "Проверка обновлений…",
                 "select" => "Смена сервера…",
                 "rules" => "Обновление списков…",

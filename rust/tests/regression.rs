@@ -65,16 +65,13 @@ fn no_dangling_rules() {
             let c = config::build(&d, &temp.0, "secret", false).unwrap();
             assert_eq!(c["route"]["rule_set"], json!([]));
             assert!(!c.to_string().contains("geosite-ads"));
-            assert_eq!(c["inbounds"][0]["type"], "tun");
+            let filtered = mode == Mode::PerApp && split == Split::OnlySelected;
+            assert_eq!(
+                c["inbounds"][0]["type"],
+                if filtered { "socks" } else { "tun" }
+            );
             if mode == Mode::PerApp {
-                assert_eq!(
-                    c["route"]["final"],
-                    if split == Split::OnlySelected {
-                        "direct"
-                    } else {
-                        "proxy"
-                    }
-                );
+                assert_eq!(c["route"]["final"], "proxy");
             }
         }
     }
@@ -238,7 +235,7 @@ fn verify(core: &str, root: &std::path::Path, original: &Db) {
         let mut c = config::build(&d, root, "test-secret", false).unwrap();
         // Keep every real route and DNS rule during startup. Replace only the
         // privileged TUN listener so the host routing table is never modified.
-        if proxy {
+        if proxy && c["inbounds"][0]["type"] == "tun" {
             c["inbounds"][0] =
                 json!({"type":"mixed","tag":"tun-in","listen":"127.0.0.1","listen_port":port()});
         }
@@ -261,7 +258,8 @@ fn verify(core: &str, root: &std::path::Path, original: &Db) {
                 .as_array()
                 .unwrap()
                 .iter()
-                .all(|i| i["type"] == "mixed" && i["listen"] == "127.0.0.1")
+                .all(|i| (i["type"] == "mixed" || i["type"] == "socks")
+                    && i["listen"] == "127.0.0.1")
         );
         let mut child = cmd.stderr(std::process::Stdio::piped()).spawn().unwrap();
         let _job = platform::protect(&child).unwrap();
@@ -436,6 +434,86 @@ fn proxy_transfers_bytes() {
     e.execute(&json!({"cmd":"disconnect"})).unwrap();
 }
 #[test]
+#[ignore = "requires VPNUS_SINGBOX, uses loopback only"]
+fn selected_socks_udp() {
+    use std::net::{Ipv4Addr, TcpStream, UdpSocket};
+    let root = Sandbox::new();
+    let mut db = example();
+    db.settings.mode = Mode::PerApp;
+    db.settings.local_proxy_port = 0;
+    db.settings.clash_api_port = port();
+    db.nodes[0].outbound = json!({"type":"direct","tag":db.nodes[0].tag});
+    let mut config = config::build(&db, &root.0, "fixture", false).unwrap();
+    let filter = app_filter::rules(&db.settings, "fixture").unwrap();
+    let credentials = &filter["proxies"][0];
+    let local = port();
+    assert_eq!(config["inbounds"].as_array().unwrap().len(), 1);
+    assert_eq!(config["inbounds"][0]["type"], "socks");
+    assert_eq!(config["inbounds"][0]["listen"], "127.0.0.1");
+    config["inbounds"][0]["listen_port"] = json!(local);
+    let file = root.0.join("socks.json");
+    fs::write(&file, config.to_string()).unwrap();
+    let mut child = silent(std::env::var("VPNUS_SINGBOX").unwrap())
+        .args(["run", "-c"])
+        .arg(file)
+        .current_dir(&root.0)
+        .spawn()
+        .unwrap();
+    let _job = platform::protect(&child).unwrap();
+    let deadline = Instant::now() + Duration::from_secs(8);
+    let mut control = loop {
+        if let Ok(stream) = TcpStream::connect((Ipv4Addr::LOCALHOST, local)) {
+            break stream;
+        }
+        assert!(Instant::now() < deadline && child.try_wait().unwrap().is_none());
+        thread::sleep(Duration::from_millis(70));
+    };
+    let timeout = Some(Duration::from_secs(3));
+    control.set_read_timeout(timeout).unwrap();
+    control.write_all(&[5, 2, 0, 2]).unwrap();
+    let mut reply = [0; 2];
+    control.read_exact(&mut reply).unwrap();
+    assert_eq!(reply, [5, 2]);
+    let mut auth = vec![1];
+    for key in ["username", "password"] {
+        let text = credentials[key].as_str().unwrap().as_bytes();
+        auth.push(text.len() as u8);
+        auth.extend_from_slice(text);
+    }
+    control.write_all(&auth).unwrap();
+    control.read_exact(&mut reply).unwrap();
+    assert_eq!(reply, [1, 0]);
+    control.write_all(&[5, 3, 0, 1, 0, 0, 0, 0, 0, 0]).unwrap();
+    let mut relay = [0; 10];
+    control.read_exact(&mut relay).unwrap();
+    assert_eq!(&relay[..4], &[5, 0, 0, 1]);
+    let client = UdpSocket::bind("127.0.0.1:0").unwrap();
+    let echo = UdpSocket::bind("127.0.0.1:0").unwrap();
+    client.set_read_timeout(timeout).unwrap();
+    echo.set_read_timeout(timeout).unwrap();
+    let mut datagram = vec![0, 0, 0, 1, 127, 0, 0, 1];
+    datagram.extend_from_slice(&echo.local_addr().unwrap().port().to_be_bytes());
+    datagram.extend_from_slice(b"vpnus-local-test");
+    client
+        .send_to(
+            &datagram,
+            (
+                Ipv4Addr::LOCALHOST,
+                u16::from_be_bytes([relay[8], relay[9]]),
+            ),
+        )
+        .unwrap();
+    let mut packet = [0; 512];
+    let (n, from) = echo.recv_from(&mut packet).unwrap();
+    assert_eq!(&packet[..n], b"vpnus-local-test");
+    echo.send_to(&packet[..n], from).unwrap();
+    let n = client.recv(&mut packet).unwrap();
+    assert_eq!(&packet[..n], &datagram);
+    child.kill().unwrap();
+    child.wait().unwrap();
+}
+
+#[test]
 fn legacy_profile_round_trips_without_reusing_old_outbounds() {
     let settings: Settings = serde_json::from_value(json!({
        "mode":"perApp","appSplit":"onlySelected","tunStack":"mixed","selectedNode":"auto",
@@ -448,6 +526,15 @@ fn legacy_profile_round_trips_without_reusing_old_outbounds() {
     d.settings = settings;
     let tmp = Sandbox::new();
     let c = config::build(&d, &tmp.0, "key", false).unwrap();
+    assert_eq!(c["inbounds"][0]["type"], "socks");
+    let filter = app_filter::rules(&d.settings, "key").unwrap();
+    assert_eq!(
+        filter["proxies"][0]["appNames"],
+        json!([r"C*:\Apps\Example (1)\App.exe"])
+    );
+    assert!(!d.view().to_string().contains("password"));
+    d.settings.app_split = Split::AllExceptSelected;
+    let c = config::build(&d, &tmp.0, "key", false).unwrap();
     let routes = c["route"]["rules"].as_array().unwrap();
     let rule = routes
         .iter()
@@ -457,8 +544,8 @@ fn legacy_profile_round_trips_without_reusing_old_outbounds() {
         rule["process_path_regex"],
         json!([r"(?i)^C:\\Apps\\Example \(1\)\\App\.exe$"])
     );
-    assert_eq!(rule["outbound"], "proxy");
-    assert_eq!(c["route"]["final"], "direct");
+    assert_eq!(rule["outbound"], "direct");
+    assert_eq!(c["route"]["final"], "proxy");
     assert!(!d.view().to_string().contains("password"));
 }
 #[test]

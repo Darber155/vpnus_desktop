@@ -1,5 +1,5 @@
 use crate::{
-    Db, Settings, atomic, config, downloads,
+    Db, Settings, app_filter, atomic, config, downloads,
     monitor::{Api, Monitor, offline},
     now, platform, silent, subscription,
 };
@@ -49,6 +49,7 @@ fn read_lines(stream: impl Read + Send + 'static, m: Messages) {
     });
 }
 struct Tunnel {
+    filter: Option<app_filter::Filter>,
     child: Child,
     _job: OwnedHandle,
     monitor: Monitor,
@@ -56,6 +57,7 @@ struct Tunnel {
 }
 impl Drop for Tunnel {
     fn drop(&mut self) {
+        drop(self.filter.take());
         let _ = self.child.kill();
         let _ = self.child.wait();
     }
@@ -144,6 +146,9 @@ impl Engine {
     fn status(&self) -> Value {
         let stat = self.active.as_ref().map(|t| t.monitor.snapshot());
         json!({"running":self.active.is_some(),"stats":stat,"version":self.version,"core":self.ready(),"service":self.service,
+       "appFilter":self.active.as_ref().is_some_and(|t|t.filter.is_some()),
+       "filterInstalled":app_filter::installed(),
+       "noTun":self.proxy_only||app_filter::enabled(&self.db.settings,self.proxy_only),
        "proxyOnly":self.proxy_only,"canTun":self.service||platform::admin(),"error":self.last_error,"retry":self.retry.is_some(),
        "missing":config::missing(&self.db.settings,&self.rules()),"revision":self.revision})
     }
@@ -285,12 +290,18 @@ impl Engine {
             }
             thread::sleep(Duration::from_millis(150));
         }
-        self.active = Some(Tunnel {
+        let mut tunnel = Tunnel {
+            filter: None,
             child,
             _job: job,
             monitor: Monitor::start(api, s.selected_node.clone(), s.url_test_url.clone()),
             started: Instant::now(),
-        });
+        };
+        if app_filter::enabled(s, self.proxy_only) && !s.selected_apps.is_empty() {
+            tunnel.filter = Some(app_filter::Filter::start(&self.root, s, &secret)?);
+            self.info("Подключён фильтр приложений. TUN отключён");
+        }
+        self.active = Some(tunnel);
         self.retry = None;
         self.last_error.clear();
         self.info("Ядро готово. Подключено");
@@ -317,6 +328,8 @@ impl Engine {
                 self.next_rules = now() + 300;
             }
             before != self.config(&next, "check")?
+                || (app_filter::enabled(&next.settings, self.proxy_only)
+                    && app_filter::paths(&self.db.settings)? != app_filter::paths(&next.settings)?)
         } else {
             false
         };
@@ -503,6 +516,11 @@ impl Engine {
             }
             "preview" => {
                 let mut c = self.config(&self.db, "••••")?;
+                for input in c["inbounds"].as_array_mut().unwrap() {
+                    if input["tag"] == "app-in" {
+                        input["users"][0]["password"] = json!("••••");
+                    }
+                }
                 for item in c["outbounds"].as_array_mut().unwrap() {
                     for key in ["password", "uuid", "plugin_opts"] {
                         if item.get(key).is_some() {
@@ -532,13 +550,14 @@ impl Engine {
     }
     pub fn tick(&mut self) {
         if let Some(t) = &mut self.active
-            && t.child.try_wait().ok().flatten().is_some()
+            && (t.child.try_wait().ok().flatten().is_some()
+                || t.filter.as_ref().is_some_and(|f| !f.running()))
         {
             if t.started.elapsed().as_secs() > 60 {
                 self.failures = 0
             }
             self.stop();
-            self.schedule_retry("Ядро остановилось".into());
+            self.schedule_retry("Остановилось сетевое ядро или фильтр приложений".into());
         }
         if self.retry.is_some_and(|t| Instant::now() >= t) {
             self.retry = None;
