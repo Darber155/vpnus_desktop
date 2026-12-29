@@ -85,6 +85,9 @@ impl Ui {
                 self.sync(json!({"profile":{"settings":cfg,"nodes":nodes,"updated":vpnus::now()-1800},"status":{"running":true,"core":true,"service":true,"canTun":true,"version":"1.14.2","stats":{"traffic":traffic,"delays":delays,"seconds":4722,"rx":13002342,"tx":1920032,"ping":42,"avg":45,"loss":3,"download":358000000,"upload":12000000,"active":16}}}));
                 self.conn_time = old;
                 self.last_sample = old;
+                self.st["filterInstalled"] = json!(true);
+                self.st["appFilter"] = json!(true);
+                self.st["noTun"] = json!(true);
             }
             2 => self.chart = 1,
             3 => self.chart = 2,
@@ -141,6 +144,7 @@ impl Ui {
                 let _ = self.update(M::Dismiss);
                 self.page = 0;
                 self.st["running"] = json!(false);
+                self.st["appFilter"] = json!(false);
                 self.st["stats"] = Value::Null;
                 self.previous = 0.;
                 self.conn_time = old;
@@ -153,6 +157,7 @@ impl Ui {
                 self.busy = None;
                 let mut status = self.st.clone();
                 status["running"] = json!(true);
+                status["appFilter"] = json!(true);
                 self.set_status(status);
                 self.conn_time = self.clock - Duration::from_millis(250);
                 assert!(self.power() > 0.4 && self.power() < 0.6);
@@ -212,6 +217,39 @@ mod tests {
         let _ = ui.update(M::Input("clashApiPort", "9172".into()));
         let _ = ui.update(M::Act("save"));
         assert_eq!(ui.busy, Some("save"));
+    }
+    #[test]
+    fn background_updates_do_not_interrupt_or_change_confirmations() {
+        let mut ui = fixture();
+        let _ = ui.reply("backgroundUpdate", Ok(json!({"available":"2.2.0"})));
+        assert_eq!(ui.next_version, "2.2.0");
+        assert!(ui.modal.is_none() && ui.busy.is_none() && ui.toast.is_none());
+        let _ = ui.reply("updates", Ok(json!({"available":"2.2.0","portable":false})));
+        assert!(matches!(ui.modal, Some(Modal::Ask("installUpdate", ..))));
+        let _ = ui.reply("backgroundUpdate", Ok(json!({"available":"2.3.0"})));
+        assert_eq!(ui.next_version, "2.2.0");
+        let _ = ui.update(M::Dismiss);
+        let _ = ui.reply("backgroundUpdate", Err("offline".into()));
+        assert!(ui.toast.is_none() && ui.modal.is_none());
+    }
+    #[test]
+    fn filter_install_requires_confirmation_only_for_selected_apps() {
+        let mut ui = fixture();
+        ui.st["core"] = json!(true);
+        ui.st["canTun"] = json!(true);
+        ui.st["filterInstalled"] = json!(false);
+        ui.profile["nodes"] = json!([{"tag":"fixture"}]);
+        ui.draft["mode"] = json!("perApp");
+        ui.draft["appSplit"] = json!("onlySelected");
+        assert!(!ui.needs_filter());
+        ui.draft["selectedApps"] = json!([{"path":r"C:\Test.exe"}]);
+        let _ = ui.update(M::Toggle);
+        assert!(matches!(ui.modal, Some(Modal::Ask("installFilter", ..))));
+        assert!(ui.busy.is_none());
+        let _ = ui.update(M::Dismiss);
+        ui.st["filterInstalled"] = json!(true);
+        let _ = ui.update(M::Toggle);
+        assert_eq!(ui.busy, Some("connect"));
     }
     #[test]
     fn stale_latency_and_reversed_animation() {
